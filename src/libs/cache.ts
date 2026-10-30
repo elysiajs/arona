@@ -8,22 +8,21 @@ export const cache = async <T extends (...args: any) => any>(
 	fn: T
 ): Promise<Awaited<ReturnType<T>>> =>
 	record(name, async () => {
-		try {
-			const cache = await redis.get(name)
-
-			if (cache) {
-				log(`Cache hit for '${name}'`)
-
-				return JSON.parse(cache)
-			}
-
-			const result = await fn()
-			redis.set(name, JSON.stringify(result), 'EX', 10_800)
-
-			return result
-		} catch (error) {
+		// only Redis failures fall through to fn, fn's own errors propagate instead of running it twice
+		const cache = await redis.get(name).catch((error) => {
 			console.log(error)
+		})
 
-			return fn()
+		if (cache) {
+			log(`Cache hit for '${name}'`)
+
+			return JSON.parse(cache)
 		}
+
+		const result = await fn()
+		redis
+			.set(name, JSON.stringify(result), 'EX', 10_800)
+			.catch((error) => console.log(error))
+
+		return result
 	})

@@ -9,12 +9,13 @@
 		"db:setup": "bun run scripts/db.ts"
 	},
 	"dependencies": {
-		"@elysia/cors": "^2.0.0-exp.0",
-		"@elysia/openapi": "^2.0.0-exp.1",
-		"@elysia/opentelemetry": "^2.0.0-exp.0",
+		"@anthropic-ai/sdk": "^1.3.0",
+		"@elysia/cors": "2.0.0-rc.0",
+		"@elysia/openapi": "2.0.0-rc.0",
+		"@elysia/opentelemetry": "2.0.0-rc.0",
 		"@opentelemetry/exporter-trace-otlp-proto": "^0.219.0",
 		"@opentelemetry/sdk-trace-node": "^2.8.0",
-		"elysia": "2.0.0-beta.2",
+		"elysia": "2.0.0-rc.1",
 		"evlog": "^2.19.2",
 		"ioredis": "^5.11.1",
 		"lru-cache": "^11.5.1",

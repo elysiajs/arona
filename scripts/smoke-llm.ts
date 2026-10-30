@@ -42,7 +42,7 @@ const stream = streamText({
 	}
 })
 
-for await (const delta of stream) streamed += delta
+for await (const part of stream) if (part.type === 'text') streamed += part.text
 
 console.log('tool called:', toolCalled)
 console.log('streamed:', JSON.stringify(streamed.slice(0, 200)))

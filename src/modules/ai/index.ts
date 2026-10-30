@@ -1,9 +1,10 @@
-import { Elysia, prefix } from 'elysia'
+import { Elysia, prefix, sse } from 'elysia'
 import { startSpan } from '@elysia/opentelemetry'
 
 import { powMacro } from '@arona/modules/pow'
 import {
 	cache,
+	DOCS_URL,
 	isDev,
 	log,
 	rateLimitMacro,
@@ -16,6 +17,15 @@ import {
 import { AI } from './service'
 import { createCacheKey, deduplicateReferences, SemanticCache } from './libs'
 import { Models, type Reference } from './model'
+
+const busy =
+	'Elysia chan is feeling a bit under the weather right now. Please try again later!'
+
+// JSON keeps data on one line so the client gets back the exact text the checksum signed
+const event = (
+	event: 'text' | 'reasoning' | 'tool' | 'done' | 'error',
+	data: unknown
+) => sse({ event, data: JSON.stringify(data) })
 
 export const ai = new Elysia()
 	.model(prefix.capitalize('AI', Models))
@@ -30,191 +40,176 @@ export const ai = new Elysia()
 			parse: 'json',
 			turnstile: true,
 			pow: !isDev as true,
-			beforeHandle({ body }) {
-				if (!body.history) return
-
-				if (body.history?.length > 8)
-					body.history = body.history.slice(-8)
-
-				// for (const { content, checksum, role } of body.history)
-				// 	if (
-				// 		role === 'assistant' &&
-				// 		!AI.Checksum.verify(content, checksum)
-				// 	)
-				// 		return status(
-				// 			422,
-				// 			'Invalid history. Please start a new conversation.'
-				// 		)
-			},
-			error: function* ({ error }) {
-				yield 'Elysia chan is feeling a bit under the weather right now. Please try again later!'
-
-				log(error.message)
+			beforeHandle({ body: { history, anchor }, status }) {
+				if (history?.length && !AI.Checksum.verify(history, anchor))
+					return status(
+						422,
+						'Invalid history. Please start a new conversation.'
+					)
 			}
 		},
 		async function* ({
 			AI,
 			body,
-			body: { seed, message, history, reference, think },
+			body: { seed, message, history, reference, think, anchor },
 			ip,
 			request
 		}) {
-			// yield 'Elysia chan is busy packing her things to a library... Please visit her later in a while!'
-
-			const responseCache = await AI.getCache(body, ip)
-			if (responseCache) {
-				yield AI.withMetadata(responseCache)
-				return
-			}
-
-			const references: Reference[] = []
-			if (reference)
-				await cache(`page:${reference}`, () =>
-					retry(
-						() => AI.readPage(reference) as unknown as Reference[]
-					)
-				).then((pages) => {
-					if (pages.length)
-						references.push(
-							...pages.map((page) => ({
-								...page,
-								score: 1
-							}))
-						)
-				})
-
-			let toolRunning = 0
-			let wake: (() => void) | null = null
-
-			const stream = AI.ask({
-				abortSignal: request.signal,
-				seed,
-				message,
-				history,
-				references,
-				ip,
-				onToolStart() {
-					toolRunning++
-					wake?.()
-				},
-				onToolEnd() {
-					toolRunning = Math.max(0, toolRunning - 1)
-				},
-				think:
-					message.includes('```') || message.length > 1024
-						? true
-						: think,
-				onFinish({ usage, text, reasoning }) {
-					const attributes = {
-						'ai.question': message,
-						'ai.response': text,
-						'ai.reasoning': reasoning,
-						'ai.references': references.map((x) => x.link),
-						'ai.input_tokens': usage.inputTokens,
-						'ai.cached_input_tokens': usage.cachedInputTokens,
-						'ai.output_tokens': usage.outputTokens,
-						'ai.reasoning_tokens': usage.reasoningTokens,
-						'ai.total_tokens': usage.totalTokens
-					} as const
-
-					const ai = startSpan('AI Log')
-					ai.setAttributes(attributes)
-					ai.end()
-				}
-			})
-
+			// every chunk of text the client renders, signed at the end
 			let response = ''
+			const text = (chunk: string) => {
+				response += chunk
 
-			const streamSpan = startSpan('Stream')
-
-			const iterator = stream[Symbol.asyncIterator]()
-			const IDLE = Symbol()
-			let pending = iterator.next()
-			let filled = false
-
-			while (true) {
-				let timer!: ReturnType<typeof setTimeout>
-				const beat = new Promise<typeof IDLE>((resolve) => {
-					wake = () => resolve(IDLE)
-					timer = setTimeout(() => resolve(IDLE), 5000)
-				})
-
-				const result = await Promise.race([pending, beat])
-				clearTimeout(timer)
-				wake = null
-
-				if (result === IDLE) {
-					yield filled ? '.' : '...'
-					filled = true
-					continue
-				}
-
-				if (result.done) break
-
-				if (filled) {
-					yield '\n\n'
-					filled = false
-				}
-
-				response += result.value
-				yield result.value
-				pending = iterator.next()
+				return event('text', chunk)
 			}
-			streamSpan.end()
 
-			const sources = deduplicateReferences(references).toSorted(
-				(a, b) => b.score - a.score
-			)
+			try {
+				const responseCache = await AI.getCache(body, ip)
 
-			if (sources.length) {
-				yield '\n\n'
+				if (responseCache) yield text(responseCache)
+				else {
+					const references: Reference[] = []
+					if (reference)
+						await cache(`page:${reference}`, () =>
+							retry(
+								() =>
+									AI.readPage(
+										reference
+									) as unknown as Reference[]
+							)
+						).then((pages) => {
+							if (pages.length)
+								references.push(
+									...pages.map((page) => ({
+										...page,
+										score: 1
+									}))
+								)
+						})
 
-				const sourceText = sources
-					.map(
-						(source) =>
-							`- [${source.title}](https://elysiajs.com/${source.link})`
+					const stream = AI.ask({
+						abortSignal: request.signal,
+						seed,
+						message,
+						history,
+						references,
+						ip,
+						think:
+							message.includes('```') || message.length > 1024
+								? true
+								: think,
+						onFinish({ usage, text, reasoning }) {
+							const ai = startSpan('AI Log')
+							ai.setAttributes({
+								'ai.question': message,
+								'ai.response': text,
+								'ai.reasoning': reasoning,
+								'ai.references': references.map((x) => x.link),
+								'ai.input_tokens': usage.inputTokens,
+								'ai.cached_input_tokens':
+									usage.cachedInputTokens,
+								'ai.output_tokens': usage.outputTokens,
+								'ai.reasoning_tokens': usage.reasoningTokens,
+								'ai.total_tokens': usage.totalTokens
+							})
+							ai.end()
+						}
+					})
+
+					const streamSpan = startSpan('Stream')
+
+					// text resuming after a tool call starts a new paragraph
+					let afterTool = false
+
+					for await (const part of stream)
+						if (part.type === 'text') {
+							yield text(
+								afterTool && response
+									? '\n\n' + part.text
+									: part.text
+							)
+							afterTool = false
+						} else if (part.type === 'reasoning')
+							yield event('reasoning', part.text)
+						else {
+							afterTool = true
+							yield event('tool', {
+								name: part.name,
+								input: part.input
+							})
+						}
+
+					streamSpan.end()
+
+					if (!response.trim()) {
+						yield event('error', busy)
+						return
+					}
+
+					const sources = deduplicateReferences(references).toSorted(
+						(a, b) => b.score - a.score
 					)
-					.join('\n')
 
-				yield sourceText
-				response += `\n${sourceText}`
-			}
+					if (sources.length)
+						yield text(
+							'\n\n' +
+								sources
+									.map(
+										(source) =>
+											`- [${source.title}](${DOCS_URL}/${source.link})`
+									)
+									.join('\n')
+						)
 
-			response = response.trimEnd()
+					// Intentionally no await the rest to not block the response
+					const key = createCacheKey({
+						message,
+						seed,
+						history,
+						think,
+						page: reference
+					})
 
-			if (!response)
-				yield 'Elysia chan is feeling a bit under the weather right now. Please try again later!'
+					if (key)
+						redis.set(
+							key,
+							response,
+							'EX',
+							// shorter expiration for long messages
+							message.length > 256 ? 1_800 : 10_800
+						)
 
-			yield AI.withMetadata(response, { returnContent: false })
+					if (history?.length)
+						AI.VolatileHistoryCache.set(body, response)
+					else if (seed && !reference)
+						AI.NoHistoryWithSeedCache.set(
+							{ message, seed },
+							response
+						)
 
-			// Intentionally no await the rest to not block the response
-			const key = createCacheKey({
-				message,
-				seed,
-				history,
-				think,
-				page: reference
-			})
+					AI.FallbackCache.set(body, response)
 
-			if (key)
-				redis.set(
-					key,
-					response,
-					'EX',
-					// shorter expiration for long messages
-					message.length > 256 ? 1_800 : 10_800
-				)
+					if (!reference)
+						SemanticCache.normalize(message, ip).then(
+							(normalized) => {
+								if (normalized)
+									SemanticCache.set(normalized, response)
+							}
+						)
+				}
 
-			if (history?.length) AI.VolatileHistoryCache.set(body, response)
-			else if (seed && !reference)
-				AI.NoHistoryWithSeedCache.set({ message, seed }, response)
-
-			AI.FallbackCache.set(body, response)
-
-			if (!reference)
-				SemanticCache.normalize(message, ip).then((normalized) => {
-					if (normalized) SemanticCache.set(normalized, response)
+				yield event('done', {
+					checksum: AI.Checksum.sign(
+						history?.at(-1)?.checksum ?? anchor ?? '',
+						message,
+						response
+					)
 				})
+			} catch (error) {
+				log(error)
+
+				yield event('error', busy)
+			}
 		}
 	)
 

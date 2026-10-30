@@ -21,14 +21,21 @@ export const Models = {
 				t.Object({
 					role: t.UnionEnum(['user', 'assistant']),
 					content: t.String({
-						maxLength: 8192
+						maxLength: 16384
 					}),
-					checksum: t.String()
+					// required on assistant turns, see AI.Checksum
+					checksum: t.Optional(t.String())
 				}),
 				{
 					maxItems: 8
 				}
 			)
+		),
+		anchor: t.Optional(
+			t.String({
+				description:
+					'Checksum of the assistant turn right before history, when older turns were dropped'
+			})
 		)
 	}),
 	reference: t.Object({
@@ -44,12 +51,9 @@ export const Models = {
 		})
 	}),
 	get references() {
-		return t.Union(
-			[this.reference, t.Array(this.reference), t.Null()],
-			{
-				description: 'References retrieved from the page'
-			}
-		)
+		return t.Union([this.reference, t.Array(this.reference), t.Null()], {
+			description: 'References retrieved from the page'
+		})
 	}
 }
 

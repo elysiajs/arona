@@ -1,10 +1,4 @@
-import {
-	retry,
-	log,
-	cache,
-	tableOfContents,
-	type Tool
-} from '@arona/libs'
+import { retry, log, cache, listDocumentation, type Tool } from '@arona/libs'
 
 import { History, type Reference } from '../model'
 import { normalizePage } from './utils'
@@ -81,7 +75,10 @@ export const tableOfContentsTool: Tool = {
 	description:
 		'List all available Elysia documents. Call "read_page" tool with link to read the page',
 	parameters: { type: 'object', properties: {} },
-	execute: () => tableOfContents
+	execute: () =>
+		cache('table-of-contents', listDocumentation).then((pages) =>
+			pages.map(({ title, link }) => `- [${title}](${link})`).join('\n')
+		)
 }
 
 export const createHistoryTool = (execute: () => History): Tool => ({

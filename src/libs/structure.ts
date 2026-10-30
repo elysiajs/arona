@@ -2,59 +2,66 @@ import { SQL } from 'bun'
 
 import Queue from 'p-queue'
 
-import { generateText, getEmbeddings, retry, sql, log, model } from '@arona/libs'
+import {
+	generateText,
+	getEmbeddings,
+	retry,
+	sql,
+	log,
+	model
+} from '@arona/libs'
+import { DOCS_URL } from './flags'
+
+const isIndexed = (link: string) =>
+	!/^(reference|design-system|table-of-content|migrate$|integrations\/cheat-sheet)/.test(
+		link
+	) &&
+	(!link.startsWith('blog/') ||
+		/^blog\/(openapi-type-gen|elysia-20|elysia-20-rc)$/.test(link))
 
 /**
- * Download the documentation repo as a tarball and extract markdown in memory.
- * No git/tar binary or disk writes, so it works on distroless.
- *
- * Keys match the previous git clone + glob paths, e.g. 'docs/essential/route.md'
+ * Elysia 2 documentation (branch next) pages listed in llms.txt, e.g. { title: 'Life cycle', link: 'essential/life-cycle' }
  */
-// ponytail: whole tarball is buffered in memory (~repo size), stream-decompress if it ever matters
-export async function fetchDocumentation(): Promise<Map<string, string>> {
-	const response = await fetch(
-		'https://github.com/elysiajs/documentation/archive/refs/heads/main.tar.gz'
-	)
-
+export async function listDocumentation() {
+	const response = await fetch(`${DOCS_URL}/llms.txt`)
 	if (!response.ok)
-		throw new Error(`Failed to download documentation: ${response.status}`)
+		throw new Error(`Failed to list documentation: ${response.status}`)
 
-	const tar = Bun.gunzipSync(await response.arrayBuffer())
-	const decoder = new TextDecoder()
-	const files = new Map<string, string>()
+	return [
+		...(await response.text()).matchAll(
+			/^- \[(.+)\]\((.+?)\/?index\.md\)$/gm
+		)
+	]
+		.map(([, title, link]) => ({ title, link: link.replace(/\/$/, '') }))
+		.filter(({ link }) => link && isIndexed(link))
+}
 
-	const field = (from: number, to: number) =>
-		decoder.decode(tar.subarray(from, to)).replace(/\0.*$/s, '')
+/**
+ * Plain markdown of each page, keyed as 'docs/essential/life-cycle.md'
+ */
+export async function fetchDocumentation() {
+	const files = new Map<string, { title: string; content: string }>()
 
-	// pax extended header may carry a long path for the entry that follows
-	let paxPath: string | undefined
+	// ponytail: ~100 pages fetched at once from the CDN, add a queue if it ever rate limits
+	await Promise.all(
+		(await listDocumentation()).map(({ title, link }) =>
+			retry(async () => {
+				const response = await fetch(`${DOCS_URL}/${link}/index.md`)
+				if (!response.ok)
+					throw new Error(
+						`Failed to read ${link}: ${response.status}`
+					)
 
-	for (let offset = 0; offset + 512 <= tar.length; ) {
-		const name = field(offset, offset + 100)
-		if (!name) break // empty block marks end of archive
-
-		const size =
-			parseInt(field(offset + 124, offset + 136).trim(), 8) || 0
-		const type = tar[offset + 156]
-		const prefix = field(offset + 345, offset + 500)
-		const data = tar.subarray(offset + 512, offset + 512 + size)
-
-		offset += 512 + Math.ceil(size / 512) * 512
-
-		if (type === 120 /* 'x' pax header */) {
-			paxPath = decoder.decode(data).match(/\d+ path=(.*)\n/)?.[1]
-			continue
-		}
-
-		if (type !== 48 && type !== 0) continue // regular files only
-
-		// strip the '<repo>-main/' root directory
-		let path = paxPath ?? (prefix ? `${prefix}/${name}` : name)
-		path = path.slice(path.indexOf('/') + 1)
-		paxPath = undefined
-
-		if (path.endsWith('.md')) files.set(path, decoder.decode(data))
-	}
+				// keep '# Title', the indexer uses it as the first section title
+				files.set(`docs/${link}.md`, {
+					title,
+					content: (await response.text())
+						.replace(/<!--astro:end-->/g, '')
+						.trim()
+				})
+			})
+		)
+	)
 
 	return files
 }
@@ -130,34 +137,10 @@ export const structure = async () => {
 
 	const markdowns = <Chunk[]>[]
 
-	for (const [markdown, content] of await fetchDocumentation()) {
-		if (
-			!markdown.startsWith('docs/') ||
-			markdown === 'docs/index.md' ||
-			markdown.includes('/playground') ||
-			markdown.includes('/docs/migrate/index.md') ||
-			markdown.includes('/cheat-sheet.md') ||
-			(markdown.includes('/blog') &&
-				!markdown.includes('/blog/openapi-type-gen')) ||
-			markdown.includes('plugins/swagger')
-		)
-			continue
+	const documentation = await fetchDocumentation()
 
-		const title =
-			content.match(/title: (.*)/g)?.[0]?.replace('title: ', '') ||
-			markdown.slice(markdown.lastIndexOf('/'))
-
-		markdowns.push({
-			title,
-			file: markdown,
-			content: content
-				.slice(content.indexOf('---', 3) + 3)
-				.replace(/<script setup(.*)<\/script>/gs, '')
-				.replace(/<Playground[^>]*?\/>/gs, '')
-				.replace(/<Deck>.*?<\/Deck>/gs, '')
-				.trim()
-		})
-	}
+	for (const [file, { title, content }] of documentation)
+		markdowns.push({ title, file, content })
 
 	const apiKey = process.env.OPENAI_API_KEY
 	if (!apiKey) throw new Error('OPENAI_API_KEY is not set')
@@ -452,6 +435,10 @@ export const structure = async () => {
 	log('Total', queue.size, 'batches to process')
 
 	await queue.onEmpty()
+
+	// drop pages that no longer exist, eg. Elysia 1 pages
+	if (documentation.size)
+		await sql`DELETE FROM documents WHERE file NOT IN ${sql([...documentation.keys()])}`
 
 	log('Data insertion completed')
 

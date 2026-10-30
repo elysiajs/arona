@@ -1,6 +1,4 @@
-import { timingSafeEqual } from 'crypto'
-
-import { LRUCache } from 'lru-cache'
+import { createHmac, timingSafeEqual } from 'crypto'
 
 import { record, setAttributes } from '@elysia/opentelemetry'
 
@@ -37,8 +35,6 @@ interface AskParams {
 	references: Reference[]
 	ip: string
 	onFinish?: (result: StreamTextResult) => void
-	onToolStart?: () => void
-	onToolEnd?: () => void
 	think?: boolean
 }
 
@@ -50,8 +46,6 @@ export function ask({
 	references,
 	ip,
 	onFinish,
-	onToolStart,
-	onToolEnd,
 	think
 }: AskParams) {
 	const searchTool = createSearchTool(references)
@@ -105,8 +99,6 @@ export function ask({
 			],
 			user: ip,
 			reasoningEffort: think ? 'medium' : 'low',
-			onToolStart,
-			onToolEnd,
 			onFinish
 		})
 	)
@@ -122,9 +114,10 @@ export async function readPage(link: string): Promise<Reference | Reference[]> {
 			(x) => (x[0] ? Object.assign(x[0], { score: 1 }) : [])
 		)
 
+	// exact page, a prefix match on 'eden' would pull in every eden/* page
 	return sql<
 		Reference[]
-	>`SELECT title, summary, link FROM documents WHERE link LIKE ${link + '%'}`.then(
+	>`SELECT title, summary, link FROM documents WHERE file = ${`docs/${link.replace(/^\/|\/$/g, '')}.md`} ORDER BY sequence`.then(
 		(x) => x.map((r) => Object.assign(r, { score: 1 }))
 	)
 }
@@ -232,64 +225,53 @@ export async function search(value: string, abortSignal?: AbortSignal) {
 const aiChecksumSecret = process.env.AI_CHECKSUM_SECRET
 if (!aiChecksumSecret) throw new Error('AI_CHECKSUM_SECRET is not set')
 
-export abstract class Checksum {
-	static cache = {
-		fromContent: new LRUCache<string, string>({
-			max: 250,
-			ttl: 9 * 60 * 60 * 1000 // 9 hour
-		}),
-		// Hot cache for recently compared checksums to avoid DDOS
-		// Max content length is 1,280
-		// 1,280 * 5,000 = 6.4MB in worst case which is acceptable for memory
-		// which is clear in 4 minutes
-		fromChecksum: new LRUCache<string, boolean>({
-			max: 5000,
-			ttl: 30 * 1000 // 30 seconds
-		})
-	} as const
+export const Checksum = {
+	sign: (previous: string, user: string, assistant: string) =>
+		createHmac('sha256', aiChecksumSecret)
+			.update(JSON.stringify([previous, user, assistant]))
+			.digest('hex'),
 
-	static generate(content: string) {
-		if (this.cache.fromContent.has(content))
-			return this.cache.fromContent.get(content)!
+	verify(history: NonNullable<Models['ask']['history']>, anchor = '') {
+		if (history.length % 2) return false
 
-		const hash = new Bun.CryptoHasher('sha256', aiChecksumSecret)
-			.update(content)
-			.digest('hex')
+		let previous = anchor
 
-		this.cache.fromContent.set(content, hash)
+		for (let i = 0; i < history.length; i += 2) {
+			const user = history[i]
+			const assistant = history[i + 1]
 
-		return hash
-	}
-
-	static verify(content: string, checksum: string) {
-		try {
-			if (this.cache.fromChecksum.has(checksum))
-				return this.cache.fromChecksum.get(checksum)!
-
-			const isEqual = timingSafeEqual(
-				Buffer.from(this.generate(content)),
-				Buffer.from(checksum)
+			if (
+				user.role !== 'user' ||
+				assistant.role !== 'assistant' ||
+				!assistant.checksum
 			)
+				return false
 
-			this.cache.fromChecksum.set(checksum, isEqual)
+			const expected = Buffer.from(
+				Checksum.sign(previous, user.content, assistant.content)
+			)
+			const actual = Buffer.from(assistant.checksum)
 
-			return isEqual
-		} catch {
-			return false
+			if (
+				expected.length !== actual.length ||
+				!timingSafeEqual(expected, actual)
+			)
+				return false
+
+			previous = assistant.checksum
 		}
-	}
-}
 
-export function withMetadata(content: string, { returnContent = true } = {}) {
-	return `${returnContent ? content : ''}\n---Elysia-Metadata---\nchecksum:${AI.Checksum.generate(content)}`
+		return true
+	}
 }
 
 export class VolatileHistoryCache extends BurstCache<Models['ask'], string> {
 	// check regardless of seed because ttl is very short
-	hash = ({ history, message, think }: Models['ask']) =>
-		cyrb53(
+	hash({ history, message, think }: Models['ask']) {
+		return cyrb53(
 			`${history?.map((x) => x.content).join('|')}|${message}|${think ? '1' : '0'}`
 		)
+	}
 }
 
 interface NoHistoryWithSeed {
@@ -390,6 +372,5 @@ export const AI = {
 			ttl: 30 * 1000,
 			max: 250
 		}
-	}),
-	withMetadata
+	})
 } as const

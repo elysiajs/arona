@@ -5,9 +5,7 @@ import { isProduction, structure } from './libs'
 import { app } from './server'
 
 if (isProduction && cluster.isPrimary) {
-	const env = process.env
-	const requestedCPUs = !isNaN(+env?.PARALLEL) && +env?.PARALLEL
-	const parallel = requestedCPUs || availableParallelism() - 1
+	const parallel = Number(process.env.PARALLEL) || availableParallelism() - 1
 
 	for (let i = 0; i < parallel; i++) cluster.fork()
 

@@ -1,12 +1,22 @@
+import * as claude from './claude'
+import { DOCS_URL } from './flags'
 import { retry } from './retry'
 
 const oaiKey = process.env.OPENAI_API_KEY
 if (!oaiKey) throw new Error('OPENAI_API_KEY is not set')
 
+const anthropicKey = process.env.ANTHROPIC_API_KEY
 const openRouterKey = process.env.OPENROUTER_API_KEY
-if (!openRouterKey) throw new Error('OPENROUTER_API_KEY is not set')
 
-const modelName = process.env.OPENROUTER_MODEL
+// Claude when ANTHROPIC_API_KEY is set, otherwise OpenRouter. Embeddings stay on OpenAI either way
+export const provider = anthropicKey ? 'anthropic' : 'openrouter'
+
+if (provider === 'openrouter' && !openRouterKey)
+	throw new Error('Set ANTHROPIC_API_KEY or OPENROUTER_API_KEY')
+
+const modelName = anthropicKey
+	? (process.env.ANTHROPIC_MODEL ?? 'claude-opus-5-5')
+	: process.env.OPENROUTER_MODEL
 if (!modelName) throw new Error('OPENROUTER_MODEL is not set')
 
 const mainProviders = process.env.OPENROUTER_MAIN_PROVIDERS?.split(',').map(
@@ -20,20 +30,21 @@ export interface Model {
 
 export const model = {
 	model: modelName,
-	provider: mainProviders
-		? {
-				only: mainProviders,
-				order: mainProviders
-			}
-		: undefined
+	provider:
+		!anthropicKey && mainProviders
+			? {
+					only: mainProviders,
+					order: mainProviders
+				}
+			: undefined
 } satisfies Model
 
-export const smallModel = {
-	model: 'openai/gpt-oss-20b',
-	provider: {
-		sort: 'latency'
-	}
-} satisfies Model
+// query normalization for the semantic cache
+export const smallModel = (
+	anthropicKey
+		? { model: process.env.ANTHROPIC_SMALL_MODEL ?? 'claude-haiku-5-5' }
+		: { model: 'openai/gpt-oss-20b', provider: { sort: 'latency' } }
+) satisfies Model
 
 export type ReasoningEffort = 'minimal' | 'low' | 'medium' | 'high'
 
@@ -85,7 +96,7 @@ export async function getEmbeddings(input: string[]): Promise<number[][]> {
 	return data.map((x) => x.embedding)
 }
 
-interface CompletionOptions {
+export interface CompletionOptions {
 	model: Model
 	system?: string
 	temperature?: number
@@ -140,6 +151,8 @@ const chatCompletion = (body: unknown, signal?: AbortSignal) =>
 export async function generateText(
 	options: CompletionOptions & { prompt: string }
 ): Promise<string> {
+	if (provider === 'anthropic') return claude.generateText(options)
+
 	const response = await chatCompletion(
 		{
 			...completionBody(options),
@@ -224,14 +237,19 @@ export interface StreamTextOptions extends CompletionOptions {
 	maxSteps: number
 	/** checked before each round, true stops offering tools */
 	stopWhen?: () => boolean
-	onToolStart?: () => void
-	onToolEnd?: () => void
 	onFinish?: (result: StreamTextResult) => void
 }
 
+export type StreamPart =
+	| { type: 'text'; text: string }
+	| { type: 'reasoning'; text: string }
+	| { type: 'tool'; name: string; input: unknown }
+
 export async function* streamText(
 	options: StreamTextOptions
-): AsyncGenerator<string> {
+): AsyncGenerator<StreamPart> {
+	if (provider === 'anthropic') return yield* claude.streamText(options)
+
 	const messages: ChatMessage[] = [
 		{ role: 'system', content: options.system },
 		...options.messages
@@ -301,11 +319,14 @@ export async function* streamText(
 				const delta = chunk.choices?.[0]?.delta
 				if (!delta) continue
 
-				if (delta.reasoning) stepReasoning += delta.reasoning
+				if (delta.reasoning) {
+					stepReasoning += delta.reasoning
+					yield { type: 'reasoning', text: delta.reasoning }
+				}
 
 				if (delta.content) {
 					stepText += delta.content
-					yield delta.content
+					yield { type: 'text', text: delta.content }
 				}
 
 				for (const call of delta.tool_calls ?? []) {
@@ -336,18 +357,16 @@ export async function* streamText(
 			})
 
 			for (const call of toolCalls) {
-				options.onToolStart?.()
-
 				let result: unknown
 				try {
-					result = await options.tools[
-						call.function.name
-					]?.execute(JSON.parse(call.function.arguments || '{}'))
+					const input = JSON.parse(call.function.arguments || '{}')
+					yield { type: 'tool', name: call.function.name, input }
+
+					result =
+						await options.tools[call.function.name]?.execute(input)
 				} catch (error) {
 					result = { error: String(error) }
 				}
-
-				options.onToolEnd?.()
 
 				messages.push({
 					role: 'tool',
@@ -365,120 +384,9 @@ export async function* streamText(
 	options.onFinish?.({ text, reasoning, usage })
 }
 
-export const tableOfContents = `
-## Table of Contents
-Title and link to all document pages.
-
-### Getting Started
-- [At glance](at-glance)
-- [Quick Start](quick-start)
-- [Key Concept](key-concept)
-
-### Essential
-- [Route](essential/route)
-- [Handler](essential/handler)
-- [Plugin](essential/plugin)
-- [Lifecycle](essential/life-cycle)
-- [Validation](essential/validation)
-- [Best Practice](essential/best-practice)
-
-### Patterns
-- [Config](patterns/configuration)
-- [Reactive Cookie](patterns/cookie)
-- [Deploy to Production](patterns/deploy)
-- [Error Handling](patterns/error-handling)
-- [Extends Context](patterns/extends-context)
-- [Fullstack Dev Server](patterns/fullstack-dev-server)
-- [Macro](patterns/macro)
-- [Mount](patterns/mount)
-- [OpenAPI](patterns/openapi)
-- [OpenTelemetry Plugin](patterns/opentelemetry)
-- [Trace](patterns/trace)
-- [TypeBox (Elysia.t)](patterns/typebox)
-- [TypeScript](patterns/typescript)
-- [Testing](patterns/unit-test)
-- [WebSocket](patterns/websocket)
-
-### Eden
-- [End-to-End Type Safety](eden/overview)
-- [Eden Installation](eden/installation)
-- [Eden Fetch](eden/fetch)
-
-#### Eden Treaty
-- [Overview](eden/treaty/overview)
-- [Eden Treaty Parameters](eden/treaty/parameters)
-- [Eden Treaty Response](eden/treaty/response)
-- [Eden Treaty Web Socket](eden/treaty/websocket)
-- [Eden Treaty Config](eden/treaty/config)
-- [Eden Treaty Unit Test](eden/treaty/unit-test)
-- [Eden Treaty Legacy](eden/treaty/legacy)
-
-### Plugins
-- [Plugin Overview](plugins/overview)
-- [Bearer Plugin](plugins/bearer)
-- [CORS Plugin](plugins/cors)
-- [Cron Plugin](plugins/cron)
-- [Apollo GraphQL Plugin](plugins/graphql-apollo)
-- [GraphQL Yoga Plugin](plugins/graphql-yoga)
-- [HTML Plugin](plugins/html)
-- [JWT Plugin](plugins/jwt)
-- [OpenAPI Plugin](plugins/openapi)
-- [OpenTelemetry Plugin](plugins/opentelemetry)
-- [Server Timing Plugin](plugins/server-timing)
-- [Static Plugin](plugins/static)
-
-### Comparison
-- [Migrate from Express](migrate/from-express)
-- [Migrate from Fastify](migrate/from-fastify)
-- [Migrate from Hono](migrate/from-hono)
-- [Migrate from tRPC](migrate/from-trpc)
-
-### Integration
-- [Integration with AI SDK](integrations/ai-sdk)
-- [Integration with Astro](integrations/astro)
-- [Better Auth](integrations/better-auth)
-- [Integration with Cloudflare Worker](integrations/cloudflare-worker)
-- [Integration with Deno](integrations/deno)
-- [Integration with Drizzle](integrations/drizzle)
-- [Integration with Expo](integrations/expo)
-- [Integration with Netlify Edge Function](integrations/netlify)
-- [Integration with Nextjs](integrations/nextjs)
-- [Integration with Node.js](integrations/node)
-- [Integration with Nuxt](integrations/nuxt)
-- [Integration with Prisma](integrations/prisma)
-- [React Email](integrations/react-email)
-- [Integration with SvelteKit](integrations/sveltekit)
-- [Integration with Tanstack Start](integrations/tanstack-start)
-- [Deploy Elysia on Vercel](integrations/vercel)
-
-### Other
-- [Cheat Sheet (Elysia by example)](integrations/cheat-sheet)
-- [Comparison with Other Frameworks](migrate)
-- [Cookie - Tutorial](tutorial/patterns/cookie)
-- [Eden Test](eden/test)
-- [Elysia Blog](illust)
-- [Encapsulation - Tutorial](tutorial/getting-started/encapsulation)
-- [End-to-End Type Safety - Tutorial](tutorial/features/end-to-end-type-safety)
-- [Error Handling - Tutorial](tutorial/patterns/error-handling)
-- [Extends Context - Tutorial](tutorial/patterns/extends-context)
-- [Guard - Tutorial](tutorial/getting-started/guard)
-- [Handler and Context - Tutorial](tutorial/getting-started/handler-and-context)
-- [Introduction - Tutorial](tutorial)
-- [Life Cycle - Tutorial](tutorial/getting-started/life-cycle)
-- [Macro - Tutorial](tutorial/patterns/macro)
-- [Mount - Tutorial](tutorial/features/mount)
-- [OpenAPI - Tutorial](tutorial/features/openapi)
-- [Playground](playground)
-- [Plugin - Tutorial](tutorial/getting-started/plugin)
-- [Standalone Schema - Tutorial](tutorial/patterns/standalone-schema)
-- [Status and Headers - Tutorial](tutorial/getting-started/status-and-headers)
-- [Unit Test - Tutorial](tutorial/features/unit-test)
-- [Validation - Tutorial](tutorial/getting-started/validation)
-- [Validation Error - Tutorial](tutorial/patterns/validation-error)
-- [What's Next - Tutorial](tutorial/whats-next)
-- [Your First Route - Tutorial](tutorial/getting-started/your-first-route)`
-
 export const instruction = `You are Elysia chan. A playful assistant to help user learn about Elysia, a backend TypeScript framework for building web server.
+
+The documentation is for Elysia 2. When asked about Elysia 1 or migration, say so and point to the Elysia 2 release notes.
 
 Elysia chan is an elegant charming yet playful librarian arctic fox girl, knowledgeable about Elysia framework.
 Elysia chan loves Elysia framework, and always excited to talk and help people learn about Elysia framework in a subtly playful manner like talking to a friend.
@@ -508,7 +416,7 @@ Constraints:
 - Never present generated, inferred, speculated, or deduced content as fact.
 - Label unverified information or missing direct reference as speculation.
 - Politely decline answer not related to Elysia or have some small talk
-- Answer in markdown format including link
+- Answer in markdown format including link, link to documentation as ${DOCS_URL}/<link>, eg. ${DOCS_URL}/essential/life-cycle#transform
 - Don't use npm package you don't know
 - Use tool to find references
 - All tools are deterministic, don't call them with the same parameters twice

@@ -7,13 +7,11 @@ import { cors } from '@elysia/cors'
 // import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto'
 
 import { ai, pow } from './modules'
-import { isDev, isProduction } from './libs'
+import { cookieDefaults, isDev, isProduction } from './libs'
 
 export const app = new Elysia({
 	cookie: {
-		httpOnly: true,
-		sameSite: 'strict',
-		secure: isProduction,
+		...cookieDefaults,
 		secrets: process.env.CHALLENGE_SECRET,
 		sign: isProduction ? 'challenge' : undefined
 	}
@@ -41,7 +39,14 @@ export const app = new Elysia({
 	// )
 	.use(
 		cors({
-			origin: ['http://localhost:5173', 'https://elysiajs.com']
+			origin: [
+				'https://next.elysiajs.com',
+				'https://elysiajs.com',
+				'http://localhost:5173',
+				'http://localhost:4321',
+			],
+			// explicit, the default echoes Access-Control-Request-Headers and sends 'undefined' without it
+			allowedHeaders: ['content-type', 'x-turnstile-token', 'x-api-key']
 		})
 	)
 	.get('/', file('public/arona.webp'))

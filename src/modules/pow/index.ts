@@ -2,8 +2,8 @@ import { Elysia, prefix, t } from 'elysia'
 
 import crypto from 'crypto'
 
-import { ipMacro, rateLimitMacro } from '@arona/libs'
-import { CONFIG, secret } from './const'
+import { cookieDefaults, ipMacro, rateLimitMacro, redis } from '@arona/libs'
+import { CONFIG } from './const'
 import { Models } from './model'
 
 export const pow = new Elysia({
@@ -16,25 +16,25 @@ export const pow = new Elysia({
 		'/request',
 		{
 			rateLimit: true,
-			ip: true,
-			cookie: t.Cookie({
-				challenge: t.Optional(Models.challengeRecord)
-			})
+			ip: true
+			// no cookie schema: this route replaces the challenge, a stale or unreadable one must not block it
 		},
 		({ ip, cookie: { challenge } }) => {
 			const nonce = crypto.randomBytes(32).toString('hex')
 			const issued = Date.now()
 
-			challenge.set({
+			// replace the entry outright, challenge.set() reads the old value first
+			// and throws on a stale or unsigned challenge, locking the client out until it expires
+			challenge.cookie = {
+				...cookieDefaults,
 				maxAge: CONFIG.CHALLENGE_EXPIRY_MS / 1000,
-				secrets: secret,
 				value: {
 					nonce,
 					ip,
 					issued,
 					bits: CONFIG.POW_DIFFICULTY
 				} satisfies Models['challengeRecord']
-			})
+			}
 
 			return {
 				nonce,
@@ -56,8 +56,7 @@ export const powMacro = new Elysia({
 			cookie: t.Cookie({
 				challenge: Models.challengeRecord
 			}),
-			beforeHandle: function pow({
-				// @ts-expect-error
+			beforeHandle: async function pow({
 				ip,
 				status,
 				body: {
@@ -91,7 +90,21 @@ export const powMacro = new Elysia({
 				if (!hash.startsWith(requiredPrefix))
 					return status(403, 'Invalid proof of work')
 
+				// the cookie is only cleared client side, claim the nonce so a solved challenge can't be replayed
+				const claimed = await redis.set(
+					`pow:${challenge.value.nonce}`,
+					1,
+					'PX',
+					challenge.value.issued +
+						CONFIG.CHALLENGE_EXPIRY_MS -
+						Date.now(),
+					'NX'
+				)
+
+				// after the claim, remove() empties challenge.value
 				challenge.remove()
+
+				if (!claimed) return status(403, 'Challenge already used')
 			}
 		}
 	})
