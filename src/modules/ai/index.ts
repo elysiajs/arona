@@ -3,13 +3,11 @@ import { startSpan } from '@elysia/opentelemetry'
 
 import { powMacro } from '@arona/modules/pow'
 import {
-	cache,
 	DOCS_URL,
 	isDev,
 	log,
 	rateLimitMacro,
 	redis,
-	retry,
 	structure,
 	turnstileMacro
 } from '@arona/libs'
@@ -69,23 +67,6 @@ export const ai = new Elysia()
 				if (responseCache) yield text(responseCache)
 				else {
 					const references: Reference[] = []
-					if (reference)
-						await cache(`page:${reference}`, () =>
-							retry(
-								() =>
-									AI.readPage(
-										reference
-									) as unknown as Reference[]
-							)
-						).then((pages) => {
-							if (pages.length)
-								references.push(
-									...pages.map((page) => ({
-										...page,
-										score: 1
-									}))
-								)
-						})
 
 					const stream = AI.ask({
 						abortSignal: request.signal,
@@ -93,6 +74,7 @@ export const ai = new Elysia()
 						message,
 						history,
 						references,
+						page: reference,
 						ip,
 						think:
 							message.includes('```') || message.length > 1024

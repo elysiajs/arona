@@ -1,15 +1,13 @@
 import cluster from 'cluster'
 import { availableParallelism } from 'os'
 
-import { isProduction, structure } from './libs'
+import { isProduction } from './libs'
 import { app } from './server'
 
 if (isProduction && cluster.isPrimary) {
 	const parallel = Number(process.env.PARALLEL) || availableParallelism() - 1
 
 	for (let i = 0; i < parallel; i++) cluster.fork()
-
-	Bun.cron('0 */12 * * *', structure)
 
 	cluster.on('exit', (worker) => {
 		console.log(`Worker ${worker.process.pid} died, restarting...`)

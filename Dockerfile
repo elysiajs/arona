@@ -2,9 +2,6 @@ FROM oven/bun:canary AS build
 
 WORKDIR /app
 
-RUN apt update
-RUN apt install -y git
-
 # Cache packages installation
 COPY package.json package.json
 COPY bun.lock bun.lock

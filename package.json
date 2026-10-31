@@ -6,7 +6,7 @@
 		"build": "bun scripts/build.ts",
 		"dev:up": "docker compose up -d",
 		"dev:down": "docker compose down",
-		"db:setup": "bun run scripts/db.ts"
+		"db:setup": "bun run scripts/setup.ts"
 	},
 	"dependencies": {
 		"@anthropic-ai/sdk": "^1.3.0",

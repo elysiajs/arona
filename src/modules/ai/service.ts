@@ -33,6 +33,7 @@ interface AskParams {
 	message: string
 	history: History | undefined
 	references: Reference[]
+	page?: string
 	ip: string
 	onFinish?: (result: StreamTextResult) => void
 	think?: boolean
@@ -44,6 +45,7 @@ export function ask({
 	message,
 	history,
 	references,
+	page,
 	ip,
 	onFinish,
 	think
@@ -51,15 +53,14 @@ export function ask({
 	const searchTool = createSearchTool(references)
 	const readPageTool = createPageTool(references)
 	const readHistoryTool = history?.length
-		? createHistoryTool(() => compressHistory(history).slice(3).slice(-5))
+		? createHistoryTool(() => compressHistory(history).slice(0, -4).slice(-5))
 		: undefined
 
-	const initialReference = references.length
+	// next to the question since the page can change between turns
+	const viewing = page
 		? ({
 				role: 'user',
-				content: `Page: ${references[0].link}\n# ${references[0].title}\n${references
-					.map((x) => `## ${x.title}\n${x.summary}`)
-					.join('\n\n')}`
+				content: `I'm viewing the documentation page "${page}". If my question refers to it, like "this", "here" or "this example", call readPage with that link. Otherwise ignore it.`
 			} satisfies ChatMessage)
 		: undefined
 
@@ -71,7 +72,7 @@ export function ask({
 				readPage: readPageTool,
 				search: searchTool,
 				tableOfContents: tableOfContentsTool,
-				...((history?.length ?? 0) > 3
+				...((history?.length ?? 0) > 4
 					? { readHistory: readHistoryTool! }
 					: {})
 			},
@@ -83,13 +84,14 @@ export function ask({
 			maxOutputTokens: 2560,
 			system: instruction,
 			messages: [
-				...(initialReference ? [initialReference] : []),
 				...(history?.length
 					? compressHistory(history)
-							.slice(0, 3)
+							// latest exchanges, even so the window starts on a user turn
+							.slice(-4)
 							// drop extra fields like checksum before sending to provider
 							.map(({ role, content }) => ({ role, content }))
 					: []),
+				...(viewing ? [viewing] : []),
 				{
 					role: 'user',
 					content: history?.length
@@ -267,9 +269,9 @@ export const Checksum = {
 
 export class VolatileHistoryCache extends BurstCache<Models['ask'], string> {
 	// check regardless of seed because ttl is very short
-	hash({ history, message, think }: Models['ask']) {
+	hash({ history, message, reference, think }: Models['ask']) {
 		return cyrb53(
-			`${history?.map((x) => x.content).join('|')}|${message}|${think ? '1' : '0'}`
+			`${history?.map((x) => x.content).join('|')}|${message}|${reference ?? ''}|${think ? '1' : '0'}`
 		)
 	}
 }

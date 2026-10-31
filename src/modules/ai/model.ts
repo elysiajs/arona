@@ -11,7 +11,7 @@ export const Models = {
 	),
 	ask: t.Object({
 		seed: t.Optional(t.Number()),
-		reference: t.Optional(t.String()),
+		reference: t.Optional(t.String({ maxLength: 256 })),
 		message: t.String({
 			maxLength: 4096
 		}),
