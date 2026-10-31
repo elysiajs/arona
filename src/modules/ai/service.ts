@@ -8,6 +8,7 @@ import {
 	instruction,
 	log,
 	model,
+	provider,
 	raceFirstTruthy,
 	redis,
 	sql,
@@ -53,7 +54,9 @@ export function ask({
 	const searchTool = createSearchTool(references)
 	const readPageTool = createPageTool(references)
 	const readHistoryTool = history?.length
-		? createHistoryTool(() => compressHistory(history).slice(0, -4).slice(-5))
+		? createHistoryTool(() =>
+				compressHistory(history).slice(0, -4).slice(-5)
+			)
 		: undefined
 
 	// next to the question since the page can change between turns
@@ -100,7 +103,8 @@ export function ask({
 				}
 			],
 			user: ip,
-			reasoningEffort: think ? 'medium' : 'low',
+			reasoningEffort:
+				provider === 'anthropic' ? 'high' : think ? 'medium' : 'low',
 			onFinish
 		})
 	)

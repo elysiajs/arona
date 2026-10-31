@@ -34,7 +34,6 @@ const fallback = (model: string) =>
 			}
 		: {}
 
-// temperature, top_p, seed and presence penalty are rejected by the current API, so they are not forwarded
 const params = ({
 	model,
 	maxOutputTokens,
@@ -42,11 +41,9 @@ const params = ({
 	user
 }: CompletionOptions) => ({
 	model: model.model,
-	// thinking shares max_tokens with the answer, keep enough room that it can't starve the reply
 	max_tokens: Math.max(maxOutputTokens ?? 0, 16_000),
 	thinking: { type: 'adaptive', display: 'summarized' } as const,
-	output_config: { effort: effort[reasoningEffort ?? 'medium'] },
-	// opaque id for abuse detection, never the raw IP
+	output_config: { effort: effort[reasoningEffort ?? 'high'] },
 	metadata: user
 		? { user_id: createHash('sha256').update(user).digest('hex') }
 		: undefined,
@@ -126,10 +123,8 @@ export async function* streamText(
 					...params(options),
 					system: options.system,
 					messages,
-					// tools stay declared on the last round since history holds tool_use blocks, 'none' forces an answer
 					tools,
 					tool_choice: { type: withTools ? 'auto' : 'none' },
-					// each round resends the previous one as prefix
 					cache_control: { type: 'ephemeral' }
 				},
 				{ signal: options.abortSignal }
@@ -164,7 +159,6 @@ export async function* streamText(
 			usage.outputTokens += message.usage.output_tokens
 			usage.totalTokens += input + message.usage.output_tokens
 
-			// a refusal or max_tokens can cut a tool call off mid-input, never run those
 			if (message.stop_reason !== 'tool_use') break
 
 			const content = servedContent(message.content)
@@ -195,7 +189,6 @@ export async function* streamText(
 				})
 			}
 
-			// every result in one message keeps parallel tool calls working
 			messages.push({ role: 'user', content: results })
 		}
 	} catch (error) {

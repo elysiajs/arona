@@ -76,10 +76,10 @@ export const ai = new Elysia()
 						references,
 						page: reference,
 						ip,
-						think:
-							message.includes('```') || message.length > 1024
-								? true
-								: think,
+						// think:
+						// 	message.includes('```') || message.length > 1024
+						// 		? true
+						// 		: think,
 						onFinish({ usage, text, reasoning }) {
 							const ai = startSpan('AI Log')
 							ai.setAttributes({
